@@ -16,100 +16,65 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Download GitHub Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Install Java 17
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Setup Complete Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          cmdline-tools-version: '15859902'
-          accept-android-sdk-licenses: 'yes'
-          packages: 'platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0'
 
-      # 4. Extract Android Project ZIP
-      - name: Extract Android Project
+      - name: Install Android SDK Packages
         run: |
-          if [ -f app.zip ]; then
-            unzip -oq app.zip -d "$GITHUB_WORKSPACE"
-            echo "ZIP extracted successfully"
-          else
-            echo "app.zip not found, checking existing project"
-          fi
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      # 5. Find Correct Gradle Project
-      - name: Find Android Project
-        shell: bash
-        run: |
-          PROJECT_DIR=""
-
-          while IFS= read -r -d '' file; do
-            DIR="${file%/*}"
-
-            if [ -f "$DIR/app/build.gradle" ] || \
-               [ -f "$DIR/app/build.gradle.kts" ]; then
-              PROJECT_DIR="$DIR"
-              break
-            fi
-          done < <(
-            find "$GITHUB_WORKSPACE" \
-            -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' -print0
-          )
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android Gradle project not found"
-            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found project: $PROJECT_DIR"
-
-      # 6. Setup Gradle
-      - name: Setup Gradle 8.9
-        uses: gradle/actions/setup-gradle@v6
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      # 7. Verify Project Files
-      - name: Verify Android Project
+      - name: Extract Android Project
         run: |
-          cd "$PROJECT_DIR"
-          echo "Checking project files"
-          ls -la
-          test -f settings.gradle -o -f settings.gradle.kts
-          test -f build.gradle -o -f build.gradle.kts
-          test -f app/build.gradle -o -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
+          ARCHIVE=$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'app.zip' -print -quit)
 
-      # 8. Build Android Debug APK
+          if [ -z "$ARCHIVE" ]; then
+            echo "Android project ZIP not found"
+            exit 1
+          fi
+
+          mkdir -p project
+          unzip -q "$ARCHIVE" -d project
+
+      - name: Find Gradle Project
+        run: |
+          SETTINGS=$(find project -name settings.gradle -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "settings.gradle not found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+          test -f "$PROJECT_DIR/app/build.gradle"
+
       - name: Build Debug APK
         run: |
           gradle --no-daemon \
             -p "$PROJECT_DIR" \
             :app:assembleDebug
 
-      # 9. Verify APK
-      - name: Verify APK
-        run: |
-          find "$PROJECT_DIR/app/build/outputs/apk" \
-            -type f -name "*.apk"
-
-      # 10. Upload Final APK
-      - name: Upload Android APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Underworld-Ash-Gate-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: project/**/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 7
