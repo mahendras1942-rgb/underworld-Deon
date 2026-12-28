@@ -3,7 +3,8 @@ name: Build Underworld Android APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -11,50 +12,104 @@ permissions:
 
 jobs:
   build:
-    name: Build Debug APK
+    name: Build Underworld APK
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download GitHub Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # 2. Install Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Complete Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '15859902'
+          accept-android-sdk-licenses: 'yes'
+          packages: 'platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0'
 
-      - name: Install Android SDK Packages
+      # 4. Extract Android Project ZIP
+      - name: Extract Android Project
         run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          if [ -f app.zip ]; then
+            unzip -oq app.zip -d "$GITHUB_WORKSPACE"
+            echo "ZIP extracted successfully"
+          else
+            echo "app.zip not found, checking existing project"
+          fi
 
+      # 5. Find Correct Gradle Project
+      - name: Find Android Project
+        shell: bash
+        run: |
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' file; do
+            DIR="${file%/*}"
+
+            if [ -f "$DIR/app/build.gradle" ] || \
+               [ -f "$DIR/app/build.gradle.kts" ]; then
+              PROJECT_DIR="$DIR"
+              break
+            fi
+          done < <(
+            find "$GITHUB_WORKSPACE" \
+            -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path '*/.gradle/*' -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android Gradle project not found"
+            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_DIR"
+
+      # 6. Setup Gradle
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
 
-      - name: Check Android Project
+      # 7. Verify Project Files
+      - name: Verify Android Project
         run: |
+          cd "$PROJECT_DIR"
+          echo "Checking project files"
           ls -la
-          test -f settings.gradle
-          test -f build.gradle
-          test -f app/build.gradle
+          test -f settings.gradle -o -f settings.gradle.kts
+          test -f build.gradle -o -f build.gradle.kts
+          test -f app/build.gradle -o -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
 
+      # 8. Build Android Debug APK
       - name: Build Debug APK
         run: |
           gradle --no-daemon \
-            -p . \
+            -p "$PROJECT_DIR" \
             :app:assembleDebug
 
-      - name: Upload APK
+      # 9. Verify APK
+      - name: Verify APK
+        run: |
+          find "$PROJECT_DIR/app/build/outputs/apk" \
+            -type f -name "*.apk"
+
+      # 10. Upload Final APK
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: Underworld-Ash-Gate-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
